@@ -11,7 +11,7 @@ from slack_bolt.adapter.flask import SlackRequestHandler
 # ---------------------------------------------------------
 
 # Flask 앱 생성
-flask_app = Flask(__name__)
+app = Flask(__name__)
 
 # 슬랙 앱 초기화
 slack_app = App(
@@ -94,13 +94,13 @@ def handle_message_events(body, say):
 # 3. Flask 웹 서버 엔드포인트 (Render 연결용)
 # ---------------------------------------------------------
 
-@flask_app.route("/slack/events", methods=["POST"])
+@app.route("/slack/events", methods=["POST"])
 def slack_events():
     return handler.handle(request)
 
-@flask_app.route("/")
+@app.route("/")
 def health_check():
     return "서버가 정상적으로 작동 중입니다! (Slack Bot + Google Sheets)"
 
 if __name__ == "__main__":
-    flask_app.run(port=3000)
+    app.run(port=3000)
