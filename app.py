@@ -7,100 +7,105 @@ from slack_bolt import App
 from slack_bolt.adapter.flask import SlackRequestHandler
 
 # ---------------------------------------------------------
-# 1. 환경 설정 및 인증 (Render 환경 변수에서 가져옴)
+# 1. 환경 설정 및 인증 (기초 공사)
 # ---------------------------------------------------------
 
-# Flask 앱 생성
+# ★ 핵심: Render가 찾을 수 있도록 앱 이름을 'app'으로 통일했습니다.
 app = Flask(__name__)
 
-# 슬랙 앱 초기화
-slack_app = App(
-    token=os.environ.get("SLACK_BOT_TOKEN"),
-    signing_secret=os.environ.get("SLACK_SIGNING_SECRET")
-)
-handler = SlackRequestHandler(slack_app)
+# 환경변수에서 비밀번호 가져오기
+bot_token = os.environ.get("SLACK_BOT_TOKEN")
+signing_secret = os.environ.get("SLACK_SIGNING_SECRET")
 
-# 구글 시트 인증 함수
+# 슬랙 앱 초기화 (토큰이 있을 때만 실행)
+try:
+    if bot_token and signing_secret:
+        slack_app = App(token=bot_token, signing_secret=signing_secret)
+        handler = SlackRequestHandler(slack_app)
+    else:
+        # 토큰이 없으면 빈 껍데기만 둠 (서버가 꺼지는 것 방지)
+        slack_app = None
+        handler = None
+except Exception as e:
+    slack_app = None
+    handler = None
+
+# 구글 시트 인증 함수 (지갑 열기)
 def get_google_sheet_data():
     try:
-        # Render 환경변수에 저장된 JSON 문자열을 파싱
         json_creds = os.environ.get("GOOGLE_CREDENTIALS_JSON")
-        if not json_creds:
-            print("Error: 구글 인증 정보가 없습니다.")
-            return None
-            
+        if not json_creds: return None
+        
         creds_dict = json.loads(json_creds)
-        
-        # 구글 인증 스코프 설정
-        scope = [
-            "https://spreadsheets.google.com/feeds",
-            "https://www.googleapis.com/auth/drive"
-        ]
-        
+        scope = ["https://spreadsheets.google.com/feeds", "https://www.googleapis.com/auth/drive"]
         creds = ServiceAccountCredentials.from_json_keyfile_dict(creds_dict, scope)
         client = gspread.authorize(creds)
         
-        # 시트 열기
-        sheet_id = os.environ.get("12NuM9P-3FNtzXRsBVYSFvI_YhHQDDGeQ4tJJPZWEZnM")
-        sheet = client.open_by_key(sheet_id).sheet1  # 첫 번째 시트를 가져옴
+        sheet_id = os.environ.get("GOOGLE_SHEET_ID")
+        sheet = client.open_by_key(sheet_id).sheet1
         return sheet
     except Exception as e:
-        print(f"구글 시트 연결 오류: {e}")
+        print(f"시트 연결 오류: {e}")
         return None
 
 # ---------------------------------------------------------
-# 2. 슬랙 봇 로직 (이곳을 수정하여 답변 방식을 변경하세요)
+# 2. 봇의 행동 로직 (두뇌)
 # ---------------------------------------------------------
 
-# 사용자가 봇을 멘션하거나 메시지를 보냈을 때 실행
-@slack_app.event("message")
-def handle_message_events(body, say):
-    event = body.get("event", {})
-    text = event.get("text", "")
-    
-    # 봇이 쓴 메시지는 무시 (무한 루프 방지)
-    if "bot_id" in event:
-        return
-
-    # 구글 시트 데이터 가져오기
-    sheet = get_google_sheet_data()
-    if not sheet:
-        say("죄송합니다. 데이터베이스(구글시트) 연결에 실패했습니다.")
-        return
-
-    # --- [예시 로직] ---
-    # 사용자가 입력한 단어가 A열(1번째 열)에 있는지 찾고, 
-    # 있으면 B열(2번째 열)의 값을 답변으로 줌.
-    try:
-        # 시트의 모든 데이터를 가져옴 (리스트 형태)
-        # 예: [['질문', '답변'], ['가격', '500원'], ['위치', '서울']]
-        all_records = sheet.get_all_values()
+if slack_app:
+    # 누군가 봇에게 메시지를 보내면 실행되는 함수
+    @slack_app.event("message")
+    def handle_message_events(body, say):
+        event = body.get("event", {})
+        text = event.get("text", "")
         
-        found = False
-        for row in all_records:
-            # row[0]은 A열, row[1]은 B열
-            if len(row) >= 2 and row[0] in text: 
-                say(f"찾으시는 '{row[0]}'에 대한 정보입니다:\n👉 {row[1]}")
-                found = True
-                break
-        
-        if not found:
-            say("죄송합니다. 해당 키워드에 대한 정보가 시트에 없습니다. 😢")
+        # 봇 혼자 말하고 혼자 대답하는 무한루프 방지
+        if "bot_id" in event: return
+
+        # 구글 시트 열기
+        sheet = get_google_sheet_data()
+        if not sheet:
+            say("죄송합니다. 구글 시트와 연결할 수 없습니다. 설정(환경변수)을 확인해주세요.")
+            return
+
+        try:
+            # 시트의 모든 데이터를 가져옴 (A열, B열...)
+            all_records = sheet.get_all_values()
+            found = False
             
-    except Exception as e:
-        say(f"데이터 처리 중 오류가 발생했습니다: {e}")
+            # 한 줄씩 검사
+            for row in all_records:
+                # A열(row[0])에 있는 단어가 질문에 포함되어 있다면?
+                if len(row) >= 2 and row[0] in text: 
+                    # B열(row[1]) 내용을 답변으로 보냄
+                    say(f"찾으시는 '{row[0]}'에 대한 정보입니다:\n👉 {row[1]}")
+                    found = True
+                    break
+            
+            # 시트에 없는 질문일 경우 (반응 안 하려면 아래 두 줄 삭제)
+            if not found:
+                say("죄송합니다. 아직 배우지 못한 내용입니다. 😢")
+                
+        except Exception as e:
+            say(f"오류가 발생했습니다: {e}")
 
 # ---------------------------------------------------------
-# 3. Flask 웹 서버 엔드포인트 (Render 연결용)
+# 3. 서버 실행 (문지기)
 # ---------------------------------------------------------
 
+# 슬랙에서 신호를 보내는 주소 (문지기)
 @app.route("/slack/events", methods=["POST"])
 def slack_events():
-    return handler.handle(request)
+    if handler:
+        return handler.handle(request)
+    else:
+        return "오류: 슬랙 토큰이 설정되지 않았습니다.", 500
 
+# 서버가 살아있는지 확인하는 주소 (건강검진)
 @app.route("/")
 def health_check():
     return "서버가 정상적으로 작동 중입니다! (Slack Bot + Google Sheets)"
 
+# 실제 서버 구동
 if __name__ == "__main__":
     app.run(port=3000)
